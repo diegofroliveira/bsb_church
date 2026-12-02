@@ -1,11 +1,25 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { supabaseReader } from '../lib/supabase';
-import { Filter, Download, Loader2, Search, FileText, ArrowUpDown, ChevronUp, ChevronDown, Home, ShieldAlert, Users, Heart, Plus, X, Trash2, Calendar } from 'lucide-react';
+import { Filter, Download, Loader2, Search, FileText, ArrowUpDown, ChevronUp, ChevronDown, Home, ShieldAlert, Users, Heart, Plus, X, Trash2, Calendar, MapPin, ChevronRight, Lock } from 'lucide-react';
 import clsx from 'clsx';
 import * as XLSX from 'xlsx';
 import { filterOperationalMembers } from '../lib/operationalScope';
 import { matchesPopulationMode, type PopulationMode } from '../lib/populationScope';
 import { PopulationFlags } from '../components/PopulationFlags';
+import {
+  enrichMembersWithAddress,
+  getUfOptions,
+  getCityOptions,
+  getBairroOptions,
+  getLogradouroOptions,
+  matchesAddressFilters,
+  extractParentUfFromCityId,
+  extractParentCityIdFromBairroId,
+  extractParentBairroIdFromLogradouroId,
+  normalizeAddressText,
+  EMPTY_ADDRESS_KEY,
+  type AddressOption,
+} from '../lib/addressUtils';
 
 const normalizeStr = (s: string | null | undefined): string => {
   if (!s) return '';
@@ -23,64 +37,232 @@ const invertParentesco = (parentesco: string, relativeGender: string | null | un
   return p;
 };
 
+type MultiSelectOptionItem = string | {
+  value: string;
+  label: string;
+  count?: number;
+  sublabel?: string;
+};
+
 const MultiSelect: React.FC<{
   label: string;
-  options: any[];
+  options: MultiSelectOptionItem[];
   selected: string[];
   onChange: (selected: string[]) => void;
   placeholder?: string;
-}> = ({ label, options, selected, onChange, placeholder = "Todos" }) => {
+  disabled?: boolean;
+  disabledPlaceholder?: string;
+  searchable?: boolean;
+  searchPlaceholder?: string;
+}> = ({
+  label,
+  options,
+  selected,
+  onChange,
+  placeholder = "Todos",
+  disabled = false,
+  disabledPlaceholder = "Selecione o nível anterior",
+  searchable = false,
+  searchPlaceholder = "Filtrar opções...",
+}) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const normalizedOptions = useMemo(
+    () =>
+      options.map((opt) =>
+        typeof opt === 'string'
+          ? { value: opt, label: opt, count: undefined, sublabel: undefined }
+          : opt
+      ),
+    [options]
+  );
+
+  const labelByValue = useMemo(() => {
+    const map = new Map<string, string>();
+    normalizedOptions.forEach((opt) => map.set(opt.value, opt.label));
+    return map;
+  }, [normalizedOptions]);
+
+  const showSearch = searchable || normalizedOptions.length > 8;
+
+  const visibleOptions = useMemo(() => {
+    const q = normalizeAddressText(searchTerm);
+    if (!q) return normalizedOptions;
+    return normalizedOptions.filter((opt) => {
+      const target = normalizeAddressText(`${opt.label} ${opt.sublabel || ''}`);
+      return target.includes(q);
+    });
+  }, [normalizedOptions, searchTerm]);
+
+  const closeMenu = () => {
+    setIsOpen(false);
+    setSearchTerm('');
+  };
+
+  const selectedSummary = useMemo(() => {
+    if (disabled) return disabledPlaceholder;
+    if (selected.length === 0) return placeholder;
+    if (selected.length === 1) return labelByValue.get(selected[0]) || selected[0];
+    return `${selected.length} selecionados`;
+  }, [disabled, disabledPlaceholder, selected, placeholder, labelByValue]);
+
+  const selectedTooltip = useMemo(() => {
+    if (disabled) return disabledPlaceholder;
+    if (selected.length === 0) return undefined;
+    return selected.map((v) => labelByValue.get(v) || v).join(', ');
+  }, [disabled, disabledPlaceholder, selected, labelByValue]);
+
+  const allVisibleSelected =
+    visibleOptions.length > 0 && visibleOptions.every((opt) => selected.includes(opt.value));
+
+  const handleSelectVisible = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const merged = Array.from(new Set([...selected, ...visibleOptions.map((o) => o.value)]));
+    onChange(merged);
+  };
 
   return (
     <div className="relative">
-      <label className="block text-xs font-medium text-gray-500 mb-1">{label}</label>
-      <div 
-        onClick={() => setIsOpen(!isOpen)}
-        className="w-full py-2 px-3 text-sm border border-gray-200 rounded-lg bg-white cursor-pointer flex items-center justify-between min-h-[38px] group hover:border-primary-300 transition-colors"
+      <label className={clsx("block text-xs font-medium mb-1", disabled ? "text-gray-400" : "text-gray-500")}>
+        {label}
+      </label>
+      <div
+        onClick={() => {
+          if (disabled) return;
+          if (isOpen) closeMenu();
+          else setIsOpen(true);
+        }}
+        title={selectedTooltip}
+        className={clsx(
+          "w-full py-2 px-3 text-sm border rounded-lg flex items-center justify-between min-h-[38px] gap-2 transition-colors",
+          disabled
+            ? "bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed"
+            : selected.length > 0
+              ? "bg-primary-50/40 border-primary-300 text-primary-900 cursor-pointer group hover:border-primary-400"
+              : "bg-white border-gray-200 text-gray-700 cursor-pointer group hover:border-primary-300"
+        )}
       >
-        <span className="truncate max-w-[180px] text-gray-700">
-          {selected.length === 0 ? placeholder : (
-            selected.length === 1 ? selected[0] : `${selected.length} selecionados`
-          )}
+        <span className={clsx("truncate text-left flex-1", disabled ? "text-gray-400 text-xs" : selected.length > 0 ? "text-primary-900 font-medium" : "text-gray-700")}>
+          {selectedSummary}
         </span>
-        <Filter className={clsx("h-3 w-3 transition-colors", isOpen ? "text-primary-500" : "text-gray-400 group-hover:text-primary-400")} />
+        {disabled ? (
+          <Lock className="h-3 w-3 text-gray-300 shrink-0" />
+        ) : (
+          <Filter className={clsx("h-3 w-3 shrink-0 transition-colors", isOpen || selected.length > 0 ? "text-primary-500" : "text-gray-400 group-hover:text-primary-400")} />
+        )}
       </div>
-      
-      {isOpen && (
+
+      {isOpen && !disabled && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setIsOpen(false)} />
-          <div className="absolute z-50 mt-1 w-full bg-white border border-gray-200 rounded-xl shadow-xl max-h-60 overflow-y-auto p-2 space-y-1 animate-in fade-in zoom-in-95 duration-200">
-             <div className="flex items-center justify-between px-2 py-1">
-                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Opções</span>
-                <button 
-                  onClick={(e) => { e.stopPropagation(); onChange([]); }}
-                  className="text-[10px] font-bold text-primary-600 uppercase hover:underline"
-                >
-                  Limpar
-                </button>
-             </div>
-             <div className="border-t border-gray-100 my-1" />
-             {options.map(opt => {
-               const val = String(opt);
-               return (
-                 <label key={val} className="flex items-center gap-2 px-2 py-1.5 hover:bg-primary-50 rounded-lg cursor-pointer group transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={selected.includes(val)}
-                      onChange={(e) => {
-                        e.stopPropagation();
-                        if (selected.includes(val)) onChange(selected.filter(s => s !== val));
-                        else onChange([...selected, val]);
-                      }}
-                      className="rounded border-gray-300 text-primary-600 focus:ring-primary-500 h-3.5 w-3.5"
-                    />
-                    <span className={clsx("text-xs transition-colors", selected.includes(val) ? "text-primary-700 font-semibold" : "text-gray-600 group-hover:text-primary-600")}>
-                      {val}
-                    </span>
-                 </label>
-               );
-             })}
+          <div className="fixed inset-0 z-40" onClick={closeMenu} />
+          <div className="absolute z-50 mt-1 w-full min-w-[230px] bg-white border border-gray-200 rounded-xl shadow-xl max-h-72 flex flex-col animate-in fade-in zoom-in-95 duration-200">
+            <div className="p-2 border-b border-gray-100 space-y-1.5 shrink-0">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+                  {normalizedOptions.length} {normalizedOptions.length === 1 ? 'opção' : 'opções'}
+                </span>
+                <div className="flex items-center gap-2">
+                  {visibleOptions.length > 0 && !allVisibleSelected && (
+                    <button
+                      type="button"
+                      onClick={handleSelectVisible}
+                      className="text-[10px] font-bold text-emerald-600 uppercase hover:underline"
+                    >
+                      {searchTerm.trim() ? 'Sel. filtrados' : 'Todos'}
+                    </button>
+                  )}
+                  {selected.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); onChange([]); }}
+                      className="text-[10px] font-bold text-primary-600 uppercase hover:underline"
+                    >
+                      Limpar
+                    </button>
+                  )}
+                </div>
+              </div>
+              {showSearch && (
+                <div className="relative" onClick={(e) => e.stopPropagation()}>
+                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
+                  <input
+                    type="text"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    placeholder={searchPlaceholder}
+                    autoFocus
+                    className="w-full pl-8 pr-7 py-1.5 text-xs border border-gray-200 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none"
+                  />
+                  {searchTerm && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchTerm('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="overflow-y-auto p-1.5 space-y-0.5">
+              {visibleOptions.length === 0 ? (
+                <div className="px-2 py-3 text-center text-xs text-gray-400 italic">
+                  Nenhuma opção encontrada.
+                </div>
+              ) : (
+                visibleOptions.map((opt) => {
+                  const isChecked = selected.includes(opt.value);
+                  return (
+                    <label
+                      key={opt.value}
+                      className={clsx(
+                        "flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg cursor-pointer group transition-colors",
+                        isChecked ? "bg-primary-50/70" : "hover:bg-primary-50"
+                      )}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            if (isChecked) onChange(selected.filter((s) => s !== opt.value));
+                            else onChange([...selected, opt.value]);
+                          }}
+                          className="rounded border-gray-300 text-primary-600 focus:ring-primary-500 h-3.5 w-3.5 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <span
+                            className={clsx(
+                              "block text-xs truncate transition-colors",
+                              isChecked ? "text-primary-700 font-semibold" : "text-gray-700 group-hover:text-primary-600"
+                            )}
+                            title={opt.label}
+                          >
+                            {opt.label}
+                          </span>
+                          {opt.sublabel && (
+                            <span className="block text-[10px] text-gray-400 truncate">
+                              {opt.sublabel}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {opt.count !== undefined && (
+                        <span className={clsx(
+                          "text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0",
+                          isChecked ? "bg-primary-100 text-primary-700" : "bg-gray-100 text-gray-500"
+                        )}>
+                          {opt.count}
+                        </span>
+                      )}
+                    </label>
+                  );
+                })
+              )}
+            </div>
           </div>
         </>
       )}
@@ -100,6 +282,10 @@ export const Reports: React.FC = () => {
   const [filterGender, setFilterGender] = useState<string[]>([]);
   const [filterAgeCategory, setFilterAgeCategory] = useState('Todas');
   const [filterState, setFilterState] = useState<string[]>([]);
+  const [filterCity, setFilterCity] = useState<string[]>([]);
+  const [filterBairro, setFilterBairro] = useState<string[]>([]);
+  const [filterLogradouro, setFilterLogradouro] = useState<string[]>([]);
+  const [filterAddressDetail, setFilterAddressDetail] = useState<string>('');
   const [filterSetor, setFilterSetor] = useState<string[]>([]);
   const [filterSetorEcl, setFilterSetorEcl] = useState<string[]>([]);
   const [filterMestre, setFilterMestre] = useState<string[]>([]);
@@ -153,9 +339,13 @@ export const Reports: React.FC = () => {
     { key: 'sexo', label: 'Sexo' },
     { key: 'estado_civil', label: 'Estado Civil' },
     { key: 'cpf', label: 'CPF' },
-    { key: 'bairro', label: 'Bairro' },
-    { key: 'cidade', label: 'Cidade' },
     { key: 'uf', label: 'UF' },
+    { key: 'cidade', label: 'Município / Cidade' },
+    { key: 'bairro', label: 'Bairro' },
+    { key: 'logradouro', label: 'Logradouro' },
+    { key: 'numero', label: 'Número' },
+    { key: 'complemento', label: 'Complemento' },
+    { key: 'cep', label: 'CEP' },
     { key: 'status', label: 'Status' },
     { key: 'tipo_de_pessoa', label: 'Tipo de Pessoa' },
     { key: 'status_pessoa', label: 'Status Pessoa' },
@@ -443,7 +633,7 @@ export const Reports: React.FC = () => {
             };
         });
 
-        setMembers(filterOperationalMembers(enrichedMembers));
+        setMembers(enrichMembersWithAddress(filterOperationalMembers(enrichedMembers)));
       } catch (error) {
         console.error('Error fetching data:', error);
       } finally {
@@ -458,13 +648,132 @@ export const Reports: React.FC = () => {
   const uniqueTypes = useMemo(() => Array.from(new Set(members.map(m => m.tipo_cadastro).filter(Boolean))).sort(), [members]);
   const uniqueGCs = useMemo(() => Array.from(new Set(members.map(m => m.grupos_caseiros).filter(Boolean))).sort(), [members]);
   const uniqueGenders = useMemo(() => Array.from(new Set(members.map(m => m.sexo || m.sex).filter(Boolean))).sort(), [members]);
-  const uniqueStates = useMemo(() => Array.from(new Set(members.map(m => m.uf || m.estado).filter(Boolean))).sort(), [members]);
   const uniqueSetores = useMemo(() => Array.from(new Set(members.map(m => m.setor).filter(s => s !== 'Sem Setor'))).sort(), [members]);
   const uniqueSetoresEcl = useMemo(() => Array.from(new Set(members.map(m => m.setor_eclesiastico_display).filter(s => s !== 'Sem Setor'))).sort(), [members]);
   const uniqueMestres = useMemo(() => Array.from(new Set(members.map(m => m.discipulador).filter(d => d !== 'Sem Discipulador'))).sort(), [members]);
   const uniqueMaritalStatuses = useMemo(() => Array.from(new Set(members.map(m => m.estado_civil).filter(Boolean))).sort(), [members]);
   const uniquePersonTypes = useMemo(() => Array.from(new Set(members.map(m => m.tipo_de_pessoa).filter(Boolean))).sort(), [members]);
   const uniqueStatusPessoas = useMemo(() => Array.from(new Set(members.map(m => m.status_pessoa || m.status).filter(Boolean))).sort(), [members]);
+
+  // Hierarchical Address Options (UF > Município > Bairro > Logradouro)
+  const ufOptions: AddressOption[] = useMemo(() => getUfOptions(members), [members]);
+  const cityOptions: AddressOption[] = useMemo(() => getCityOptions(members, filterState), [members, filterState]);
+  const bairroOptions: AddressOption[] = useMemo(
+    () => getBairroOptions(members, filterState, filterCity),
+    [members, filterState, filterCity]
+  );
+  const logradouroOptions: AddressOption[] = useMemo(
+    () => getLogradouroOptions(members, filterState, filterCity, filterBairro),
+    [members, filterState, filterCity, filterBairro]
+  );
+
+  // Cascading Address Handlers: changing or clearing a parent always prunes/clears invalid children
+  const handleUfChange = (nextUfs: string[]) => {
+    setFilterState(nextUfs);
+    if (nextUfs.length === 0) {
+      setFilterCity([]);
+      setFilterBairro([]);
+      setFilterLogradouro([]);
+      setFilterAddressDetail('');
+      return;
+    }
+    const ufSet = new Set(nextUfs);
+    let validCities = filterCity.filter((cId) => ufSet.has(extractParentUfFromCityId(cId)));
+
+    // Convenience: if a single UF was chosen and it has only 1 known municipality (e.g. DF -> Brasília),
+    // pre-select that municipality so Bairro unlocks immediately while remaining bound to UF > Município.
+    if (nextUfs.length === 1 && validCities.length === 0) {
+      const availableCities = getCityOptions(members, nextUfs);
+      if (
+        availableCities.length === 1 &&
+        !availableCities[0].value.endsWith(`::${EMPTY_ADDRESS_KEY}`)
+      ) {
+        validCities = [availableCities[0].value];
+      }
+    }
+
+    const citySet = new Set(validCities);
+    const validBairros = filterBairro.filter((bId) => citySet.has(extractParentCityIdFromBairroId(bId)));
+    const bairroSet = new Set(validBairros);
+    const validLogradouros = filterLogradouro.filter((lId) =>
+      bairroSet.has(extractParentBairroIdFromLogradouroId(lId))
+    );
+
+    setFilterCity(validCities);
+    setFilterBairro(validBairros);
+    setFilterLogradouro(validLogradouros);
+  };
+
+  const handleCityChange = (nextCities: string[]) => {
+    setFilterCity(nextCities);
+    if (nextCities.length === 0) {
+      setFilterBairro([]);
+      setFilterLogradouro([]);
+      return;
+    }
+    const citySet = new Set(nextCities);
+    const validBairros = filterBairro.filter((bId) => citySet.has(extractParentCityIdFromBairroId(bId)));
+    const bairroSet = new Set(validBairros);
+    const validLogradouros = filterLogradouro.filter((lId) =>
+      bairroSet.has(extractParentBairroIdFromLogradouroId(lId))
+    );
+    setFilterBairro(validBairros);
+    setFilterLogradouro(validLogradouros);
+  };
+
+  const handleBairroChange = (nextBairros: string[]) => {
+    setFilterBairro(nextBairros);
+    if (nextBairros.length === 0) {
+      setFilterLogradouro([]);
+      return;
+    }
+    const bairroSet = new Set(nextBairros);
+    const validLogradouros = filterLogradouro.filter((lId) =>
+      bairroSet.has(extractParentBairroIdFromLogradouroId(lId))
+    );
+    setFilterLogradouro(validLogradouros);
+  };
+
+  const clearAddressFilters = () => {
+    setFilterState([]);
+    setFilterCity([]);
+    setFilterBairro([]);
+    setFilterLogradouro([]);
+    setFilterAddressDetail('');
+  };
+
+  const hasAddressFilter =
+    filterState.length > 0 ||
+    filterCity.length > 0 ||
+    filterBairro.length > 0 ||
+    filterLogradouro.length > 0 ||
+    filterAddressDetail.trim().length > 0;
+
+  const addressBreadcrumbParts = useMemo(() => {
+    const parts: string[] = [];
+    const formatList = (selectedValues: string[], options: AddressOption[]) => {
+      const labelMap = new Map(options.map((o) => [o.value, o.label]));
+      const labels = selectedValues.map((v) => labelMap.get(v) || v);
+      if (labels.length <= 2) return labels.join(', ');
+      return `${labels.slice(0, 2).join(', ')} +${labels.length - 2}`;
+    };
+    if (filterState.length > 0) parts.push(formatList(filterState, ufOptions));
+    if (filterCity.length > 0) parts.push(formatList(filterCity, cityOptions));
+    if (filterBairro.length > 0) parts.push(formatList(filterBairro, bairroOptions));
+    if (filterLogradouro.length > 0) parts.push(formatList(filterLogradouro, logradouroOptions));
+    if (filterAddressDetail.trim()) parts.push(`"${filterAddressDetail.trim()}"`);
+    return parts;
+  }, [
+    filterState,
+    filterCity,
+    filterBairro,
+    filterLogradouro,
+    filterAddressDetail,
+    ufOptions,
+    cityOptions,
+    bairroOptions,
+    logradouroOptions,
+  ]);
   
   const allParentsNames = useMemo(() => {
     const names = new Set<string>();
@@ -561,9 +870,14 @@ export const Reports: React.FC = () => {
       
       const gender = m.sexo || m.sex || '';
       if (filterGender.length > 0 && !filterGender.includes(gender)) return false;
-      
-      const state = m.uf || m.estado || '';
-      if (filterState.length > 0 && !filterState.includes(state)) return false;
+
+      if (!matchesAddressFilters(m._addr, {
+        ufs: filterState,
+        cities: filterCity,
+        bairros: filterBairro,
+        logradouros: filterLogradouro,
+        detailQuery: filterAddressDetail,
+      })) return false;
       
       const age = calculateAge(m.nascimento || m.data_nascimento || m.birth_date);
       if (filterAgeCategory !== 'Todas' && getAgeCategory(age) !== filterAgeCategory) return false;
@@ -600,6 +914,9 @@ export const Reports: React.FC = () => {
       } else if (sortField === 'grupos_caseiros') {
         valA = a.grupos_caseiros || '';
         valB = b.grupos_caseiros || '';
+      } else if (sortField === 'bairro') {
+        valA = a._addr?.hasBairro ? a._addr.bairroLabel : 'ZZZ';
+        valB = b._addr?.hasBairro ? b._addr.bairroLabel : 'ZZZ';
       } else if (sortField === 'discipulador') {
         valA = a.discipulador || '';
         valB = b.discipulador || '';
@@ -612,7 +929,7 @@ export const Reports: React.FC = () => {
       if (valA > valB) return sortDirection === 'asc' ? 1 : -1;
       return 0;
     });
-  }, [members, populationMode, filterQuery, filterType, filterGC, filterGender, filterAgeCategory, filterMinAge, filterMaxAge, filterReferenceDate, filterMaritalStatus, filterState, filterSetor, filterSetorEcl, filterMestre, filterPersonType, filterStatusPessoa, filterNoChildren, filterCellRoles, filterIsDiscipulador, allParentsNames, sortField, sortDirection]);
+  }, [members, populationMode, filterQuery, filterType, filterGC, filterGender, filterAgeCategory, filterMinAge, filterMaxAge, filterReferenceDate, filterMaritalStatus, filterState, filterCity, filterBairro, filterLogradouro, filterAddressDetail, filterSetor, filterSetorEcl, filterMestre, filterPersonType, filterStatusPessoa, filterNoChildren, filterCellRoles, filterIsDiscipulador, allParentsNames, sortField, sortDirection]);
 
   // Real-time mini dashboard calculations
   const chartsData = useMemo(() => {
@@ -900,6 +1217,16 @@ export const Reports: React.FC = () => {
     if (filterSetor.length > 0) parts.push(filterSetor.join('/'));
     if (filterSetorEcl.length > 0) parts.push(`Setor GC: ${filterSetorEcl.join('/')}`);
     if (filterGC.length > 0) parts.push(filterGC.join('/'));
+    if (filterBairro.length > 0) {
+      const bMap = new Map(bairroOptions.map(o => [o.value, o.label]));
+      parts.push(filterBairro.map(v => bMap.get(v) || v).join('/'));
+    } else if (filterCity.length > 0) {
+      const cMap = new Map(cityOptions.map(o => [o.value, o.label]));
+      parts.push(filterCity.map(v => cMap.get(v) || v).join('/'));
+    } else if (filterState.length > 0) {
+      parts.push(filterState.join('/'));
+    }
+    if (filterAddressDetail.trim()) parts.push(filterAddressDetail.trim());
     if (filterMestre.length > 0) parts.push(`Disc: ${filterMestre.join('/')}`);
     if (filterMinAge > 0 || filterMaxAge < 120) {
       const refSuffix = filterReferenceDate ? ` (no Evento ${formatDisplayDate(filterReferenceDate)})` : '';
@@ -953,6 +1280,9 @@ export const Reports: React.FC = () => {
             'Discipulador': m.discipulador || '-',
             'Telefone': m.celular_principal_sms || m.celular || '-',
             'GC': m.grupos_caseiros || '-',
+            'UF': m.uf || m.estado || '-',
+            'Município': m.cidade || '-',
+            'Bairro': m.bairro || '-',
           };
         });
       const worksheet = XLSX.utils.json_to_sheet(rows);
@@ -1063,7 +1393,7 @@ export const Reports: React.FC = () => {
           <div className="text-sm font-semibold text-gray-700 flex items-center gap-2">
             <Filter className="h-4 w-4 text-primary-500" /> Painel de Filtros Avançados
           </div>
-          {(filterQuery || filterType.length > 0 || filterAgeCategory !== 'Todas' || filterGender.length > 0 || filterSetor.length > 0 || filterSetorEcl.length > 0 || filterGC.length > 0 || filterState.length > 0 || filterMestre.length > 0 || filterMaritalStatus.length > 0 || filterStatusPessoa.length > 0 || filterPersonType.length > 0 || filterCellRoles.length > 0 || filterMinAge > 0 || filterMaxAge < 120 || filterNoChildren || filterIsDiscipulador || filterReferenceDate || populationMode !== 'todos') && (
+          {(filterQuery || filterType.length > 0 || filterAgeCategory !== 'Todas' || filterGender.length > 0 || filterSetor.length > 0 || filterSetorEcl.length > 0 || filterGC.length > 0 || hasAddressFilter || filterMestre.length > 0 || filterMaritalStatus.length > 0 || filterStatusPessoa.length > 0 || filterPersonType.length > 0 || filterCellRoles.length > 0 || filterMinAge > 0 || filterMaxAge < 120 || filterNoChildren || filterIsDiscipulador || filterReferenceDate || populationMode !== 'todos') && (
             <button 
               type="button"
               onClick={() => {
@@ -1074,7 +1404,7 @@ export const Reports: React.FC = () => {
                 setFilterSetor([]);
                 setFilterSetorEcl([]);
                 setFilterGC([]);
-                setFilterState([]);
+                clearAddressFilters();
                 setFilterMestre([]);
                 setFilterMaritalStatus([]);
                 setFilterStatusPessoa([]);
@@ -1136,10 +1466,6 @@ export const Reports: React.FC = () => {
           </div>
 
           <div className="xl:col-span-1">
-             <MultiSelect label="UF / Estado" options={uniqueStates} selected={filterState} onChange={setFilterState} />
-          </div>
-
-          <div className="xl:col-span-1">
              <MultiSelect label="Discipulador" options={uniqueMestres} selected={filterMestre} onChange={setFilterMestre} />
           </div>
 
@@ -1157,6 +1483,139 @@ export const Reports: React.FC = () => {
 
           <div className="xl:col-span-1">
              <MultiSelect label="Cargo no GC" options={['Líder', 'Auxiliar de Liderança', 'Membro Comum']} selected={filterCellRoles} onChange={setFilterCellRoles} />
+          </div>
+
+          {/* Hierarchical Address Filter Block: UF > Município > Bairro > Logradouro > Complemento / CEP */}
+          <div className="md:col-span-3 xl:col-span-4 rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                  <MapPin className="h-3.5 w-3.5 text-primary-600" />
+                  Filtro de Endereço
+                </span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 bg-white border border-slate-200 rounded-full px-2.5 py-0.5">
+                  UF <ChevronRight className="h-2.5 w-2.5 text-slate-400" />
+                  Município <ChevronRight className="h-2.5 w-2.5 text-slate-400" />
+                  Bairro <ChevronRight className="h-2.5 w-2.5 text-slate-400" />
+                  Logradouro <ChevronRight className="h-2.5 w-2.5 text-slate-400" />
+                  Detalhe / CEP
+                </span>
+              </div>
+              {hasAddressFilter && (
+                <button
+                  type="button"
+                  onClick={clearAddressFilters}
+                  className="text-[11px] font-semibold text-red-600 hover:underline self-start sm:self-auto"
+                >
+                  Limpar endereço
+                </button>
+              )}
+            </div>
+
+            {addressBreadcrumbParts.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 text-[11px] text-primary-800 bg-primary-50/70 border border-primary-100 rounded-lg px-3 py-1.5">
+                {addressBreadcrumbParts.map((part, i) => (
+                  <React.Fragment key={`${part}-${i}`}>
+                    {i > 0 && <ChevronRight className="h-3 w-3 text-primary-400 shrink-0" />}
+                    <span className="font-semibold">{part}</span>
+                  </React.Fragment>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div>
+                <MultiSelect
+                  label="1. UF / Estado"
+                  options={ufOptions}
+                  selected={filterState}
+                  onChange={handleUfChange}
+                  placeholder="Todas as UFs"
+                  searchable
+                  searchPlaceholder="Buscar UF..."
+                />
+              </div>
+
+              <div>
+                <MultiSelect
+                  label="2. Município"
+                  options={cityOptions}
+                  selected={filterCity}
+                  onChange={handleCityChange}
+                  placeholder="Todos os municípios"
+                  disabled={filterState.length === 0}
+                  disabledPlaceholder="Selecione uma UF"
+                  searchable
+                  searchPlaceholder="Buscar município..."
+                />
+              </div>
+
+              <div>
+                <MultiSelect
+                  label="3. Bairro"
+                  options={bairroOptions}
+                  selected={filterBairro}
+                  onChange={handleBairroChange}
+                  placeholder={bairroOptions.length > 0 ? `Todos (${bairroOptions.length})` : 'Todos os bairros'}
+                  disabled={filterCity.length === 0}
+                  disabledPlaceholder="Selecione um município"
+                  searchable
+                  searchPlaceholder="Buscar bairro..."
+                />
+              </div>
+
+              <div>
+                <MultiSelect
+                  label="4. Logradouro"
+                  options={logradouroOptions}
+                  selected={filterLogradouro}
+                  onChange={setFilterLogradouro}
+                  placeholder={logradouroOptions.length > 0 ? `Todos (${logradouroOptions.length})` : 'Todos'}
+                  disabled={filterBairro.length === 0}
+                  disabledPlaceholder="Selecione um bairro"
+                  searchable
+                  searchPlaceholder="Buscar rua, quadra..."
+                />
+              </div>
+
+              <div>
+                <label className={clsx("block text-xs font-medium mb-1", filterState.length === 0 ? "text-gray-400" : "text-gray-500")}>
+                  5. Complemento / CEP
+                </label>
+                <div className="relative">
+                  {filterState.length === 0 ? (
+                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-300" />
+                  ) : (
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
+                  )}
+                  <input
+                    type="text"
+                    value={filterAddressDetail}
+                    onChange={(e) => setFilterAddressDetail(e.target.value)}
+                    disabled={filterState.length === 0}
+                    placeholder={filterState.length === 0 ? "Selecione uma UF" : "Condomínio, quadra, CEP..."}
+                    className={clsx(
+                      "pl-8 pr-7 py-2 w-full text-sm border rounded-lg outline-none min-h-[38px] transition-colors",
+                      filterState.length === 0
+                        ? "bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed text-xs"
+                        : filterAddressDetail.trim()
+                          ? "bg-primary-50/40 border-primary-300 text-primary-900 focus:ring-2 focus:ring-primary-500"
+                          : "bg-white border-gray-200 text-gray-700 focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
+                    )}
+                  />
+                  {filterAddressDetail && filterState.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setFilterAddressDetail('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                      title="Limpar busca de endereço"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
 
           <div className="xl:col-span-1">
@@ -1591,6 +2050,7 @@ export const Reports: React.FC = () => {
                       <th className="py-4 pl-2 pr-3 text-left text-xs font-bold text-gray-600 uppercase cursor-pointer hover:bg-gray-100 transition-colors group" onClick={() => toggleSort('nome')}><div className="flex items-center gap-1">Nome {sortField === 'nome' ? (sortDirection === 'asc' ? <ChevronUp className="h-3 w-3 text-primary-500" /> : <ChevronDown className="h-3 w-3 text-primary-500" />) : <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100" />}</div></th>
                       <th className="px-3 py-4 text-left text-xs font-bold text-gray-600 uppercase cursor-pointer hover:bg-gray-100 transition-colors group" onClick={() => toggleSort('idade')}><div className="flex items-center gap-1">Perfil / Idade {filterReferenceDate ? `(em ${formatDisplayDate(filterReferenceDate)})` : ''} {sortField === 'idade' ? (sortDirection === 'asc' ? <ChevronUp className="h-3 w-3 text-primary-500" /> : <ChevronDown className="h-3 w-3 text-primary-500" />) : <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100" />}</div></th>
                       <th className="px-3 py-4 text-left text-xs font-bold text-gray-600 uppercase cursor-pointer hover:bg-gray-100 transition-colors group" onClick={() => toggleSort('grupos_caseiros')}><div className="flex items-center gap-1">GC / Setor {sortField === 'grupos_caseiros' ? (sortDirection === 'asc' ? <ChevronUp className="h-3 w-3 text-primary-500" /> : <ChevronDown className="h-3 w-3 text-primary-500" />) : <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100" />}</div></th>
+                      <th className="px-3 py-4 text-left text-xs font-bold text-gray-600 uppercase cursor-pointer hover:bg-gray-100 transition-colors group" onClick={() => toggleSort('bairro')}><div className="flex items-center gap-1">Endereço {sortField === 'bairro' ? (sortDirection === 'asc' ? <ChevronUp className="h-3 w-3 text-primary-500" /> : <ChevronDown className="h-3 w-3 text-primary-500" />) : <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100" />}</div></th>
                       <th className="px-3 py-4 text-left text-xs font-bold text-gray-600 uppercase cursor-pointer hover:bg-gray-100 transition-colors group" onClick={() => toggleSort('discipulador')}><div className="flex items-center gap-1">Discipulador {sortField === 'discipulador' ? (sortDirection === 'asc' ? <ChevronUp className="h-3 w-3 text-primary-500" /> : <ChevronDown className="h-3 w-3 text-primary-500" />) : <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100" />}</div></th>
                     </tr>
                   </thead>
@@ -1599,6 +2059,22 @@ export const Reports: React.FC = () => {
                       const age = calculateAge(m.nascimento || m.data_nascimento || m.birth_date);
                       const ageToday = filterReferenceDate ? calculateAge(m.nascimento || m.data_nascimento || m.birth_date, 'hoje') : age;
                       const turnsAge = filterReferenceDate && ageToday >= 0 && age > ageToday;
+                      const addr = m._addr;
+                      const addressLine = [
+                        addr?.hasLogradouro ? addr.logradouroLabel : '',
+                        addr?.numero ? `nº ${addr.numero}` : '',
+                        addr?.complemento || '',
+                      ].filter(Boolean).join(' · ');
+                      const cityUfLine = [
+                        addr?.hasCity ? addr.cityLabel : '',
+                        addr?.hasUf ? (addr.ufCode || addr.ufLabel) : '',
+                      ].filter(Boolean).join(' - ');
+                      const fullAddressTooltip = [
+                        addressLine,
+                        addr?.hasBairro ? addr.bairroLabel : '',
+                        cityUfLine,
+                        addr?.cep ? `CEP ${addr.cep}` : '',
+                      ].filter(Boolean).join(' | ');
                       
                       return (
                         <tr key={m.id || idx} className="hover:bg-gray-50/50">
@@ -1656,6 +2132,19 @@ export const Reports: React.FC = () => {
                                   <span className="text-[10px] text-indigo-600 font-semibold truncate">Res.: {m.setor}</span>
                                   <span className="text-[10px] text-teal-600 font-semibold truncate">GC: {m.setor_eclesiastico_display}</span>
                                 </div>
+                             </div>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-4" title={fullAddressTooltip || undefined}>
+                             <div className="flex flex-col min-w-0 max-w-[220px]">
+                                <span className="text-xs font-semibold text-gray-800 truncate">
+                                  {addr?.hasBairro ? addr.bairroLabel : 'Bairro não informado'}
+                                </span>
+                                {cityUfLine && (
+                                  <span className="text-[11px] text-gray-500 truncate">{cityUfLine}</span>
+                                )}
+                                {addressLine && (
+                                  <span className="text-[10px] text-gray-400 truncate mt-0.5">{addressLine}</span>
+                                )}
                              </div>
                           </td>
                           <td className="whitespace-nowrap px-3 py-4">
