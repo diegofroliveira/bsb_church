@@ -319,9 +319,23 @@ export const Reports: React.FC = () => {
     }
   };
   
-  const [selectedColumns, setSelectedColumns] = useState<string[]>([
-    'nome', 'tipo_cadastro', 'grupos_caseiros', 'cargo_gc', 'setor', 'setor_eclesiastico_display', 'discipulador', 'is_discipulador_display', 'celular_principal_sms', 'email', 'nascimento', 'idade', 'sexo', 'estado_civil'
-  ]);
+  const DEFAULT_SELECTED_COLUMNS = [
+    'nome',
+    'tipo_cadastro',
+    'idade',
+    'sexo',
+    'celular_principal_sms',
+    'grupos_caseiros',
+    'cargo_gc',
+    'setor',
+    'setor_eclesiastico_display',
+    'discipulador',
+    'bairro',
+    'cidade',
+    'uf',
+  ];
+
+  const [selectedColumns, setSelectedColumns] = useState<string[]>(DEFAULT_SELECTED_COLUMNS);
 
   const columnOptions = [
     { key: 'nome', label: 'Nome' },
@@ -353,6 +367,11 @@ export const Reports: React.FC = () => {
     { key: 'parentesco', label: 'Parentesco com o Titular' },
     { key: 'mesmo_domicilio', label: 'Mesmo Domicílio' }
   ];
+
+  const activeColumns = useMemo(() => {
+    const cols = columnOptions.filter(opt => selectedColumns.includes(opt.key));
+    return cols.length > 0 ? cols : [columnOptions[0]];
+  }, [selectedColumns]);
 
   useEffect(() => {
     const fetchAllData = async () => {
@@ -902,32 +921,38 @@ export const Reports: React.FC = () => {
       
       return true;
     }).sort((a, b) => {
-      let valA: any = '';
-      let valB: any = '';
-  
-      if (sortField === 'nome') {
-        valA = a.nome || a.name || '';
-        valB = b.nome || b.name || '';
-      } else if (sortField === 'idade') {
-        valA = calculateAge(a.nascimento || a.data_nascimento || a.birth_date);
-        valB = calculateAge(b.nascimento || b.data_nascimento || b.birth_date);
-      } else if (sortField === 'grupos_caseiros') {
-        valA = a.grupos_caseiros || '';
-        valB = b.grupos_caseiros || '';
-      } else if (sortField === 'bairro') {
-        valA = a._addr?.hasBairro ? a._addr.bairroLabel : 'ZZZ';
-        valB = b._addr?.hasBairro ? b._addr.bairroLabel : 'ZZZ';
-      } else if (sortField === 'discipulador') {
-        valA = a.discipulador || '';
-        valB = b.discipulador || '';
-      } else {
-        valA = a[sortField] || '';
-        valB = b[sortField] || '';
+      if (sortField === 'idade') {
+        const ageA = calculateAge(a.nascimento || a.data_nascimento || a.birth_date);
+        const ageB = calculateAge(b.nascimento || b.data_nascimento || b.birth_date);
+        const normA = ageA < 0 ? 9999 : ageA;
+        const normB = ageB < 0 ? 9999 : ageB;
+        return sortDirection === 'asc' ? normA - normB : normB - normA;
       }
-  
-      if (valA < valB) return sortDirection === 'asc' ? -1 : 1;
-      if (valA > valB) return sortDirection === 'asc' ? 1 : -1;
-      return 0;
+
+      if (sortField === 'nascimento') {
+        const dA = parseDateSafe(a.nascimento || a.data_nascimento || a.birth_date)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        const dB = parseDateSafe(b.nascimento || b.data_nascimento || b.birth_date)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        return sortDirection === 'asc' ? dA - dB : dB - dA;
+      }
+
+      const resolveSortText = (item: any, field: string): string => {
+        if (field === 'nome') return item.nome || item.name || '';
+        if (field === 'uf') return item._addr?.hasUf ? (item._addr.ufCode || item._addr.ufLabel) : '';
+        if (field === 'cidade') return item._addr?.hasCity ? item._addr.cityLabel : '';
+        if (field === 'bairro') return item._addr?.hasBairro ? item._addr.bairroLabel : '';
+        if (field === 'logradouro') return item._addr?.hasLogradouro ? item._addr.logradouroLabel : '';
+        if (field === 'celular_principal_sms') return item.celular_principal_sms || item.celular || item.telefone_fixo || '';
+        const raw = item[field];
+        if (!raw || raw === '-') return '';
+        return String(raw);
+      };
+
+      const strA = resolveSortText(a, sortField);
+      const strB = resolveSortText(b, sortField);
+      if (!strA && strB) return 1;
+      if (strA && !strB) return -1;
+      const cmp = strA.localeCompare(strB, 'pt-BR', { numeric: true, sensitivity: 'base' });
+      return sortDirection === 'asc' ? cmp : -cmp;
     });
   }, [members, populationMode, filterQuery, filterType, filterGC, filterGender, filterAgeCategory, filterMinAge, filterMaxAge, filterReferenceDate, filterMaritalStatus, filterState, filterCity, filterBairro, filterLogradouro, filterAddressDetail, filterSetor, filterSetorEcl, filterMestre, filterPersonType, filterStatusPessoa, filterNoChildren, filterCellRoles, filterIsDiscipulador, allParentsNames, sortField, sortDirection]);
 
@@ -1256,6 +1281,96 @@ export const Reports: React.FC = () => {
     setGroups(prev => prev.map(g => g.id === groupId ? { ...g, name } : g));
   };
 
+  const getMemberColumnValue = (item: any, key: string): string => {
+    const addr = item._addr;
+    switch (key) {
+      case 'nome':
+        return item.nome || item.name || '-';
+      case 'tipo_cadastro':
+        return item.tipo_cadastro || 'Membro';
+      case 'grupos_caseiros':
+        return item.grupos_caseiros || 'Sem Grupo';
+      case 'cargo_gc':
+        return item.cargo_gc || 'Membro Comum';
+      case 'setor':
+        return item.setor || 'Sem Setor';
+      case 'setor_eclesiastico_display':
+        return item.setor_eclesiastico_display || 'Sem Setor';
+      case 'discipulador':
+        return item.discipulador || 'Sem Discipulador';
+      case 'is_discipulador_display':
+        return item.is_discipulador_display || (item.isDiscipulador ? 'Sim' : 'Não');
+      case 'celular_principal_sms':
+        return item.celular_principal_sms || item.celular || item.telefone_fixo || '-';
+      case 'email':
+        return item.email || '-';
+      case 'nascimento': {
+        const dob = item.nascimento || item.data_nascimento || item.birth_date;
+        return dob ? formatDisplayDate(dob) : '-';
+      }
+      case 'idade': {
+        const dob = item.nascimento || item.data_nascimento || item.birth_date;
+        const ageOnEvent = calculateAge(dob);
+        if (ageOnEvent < 0) return '-';
+        if (filterReferenceDate) {
+          const ageToday = calculateAge(dob, 'hoje');
+          return `${ageOnEvent} anos (em ${formatDisplayDate(filterReferenceDate)})${ageToday !== ageOnEvent ? ` [Hoje: ${ageToday}]` : ''}`;
+        }
+        return `${ageOnEvent} anos`;
+      }
+      case 'sexo':
+        return item.sexo || item.sex || '-';
+      case 'estado_civil':
+        return item.estado_civil || '-';
+      case 'cpf':
+        return item.cpf || '-';
+      case 'uf':
+        return addr?.hasUf ? (addr.ufCode || addr.ufLabel) : (item.uf || item.estado || '-');
+      case 'cidade':
+        return addr?.hasCity ? addr.cityLabel : (item.cidade || '-');
+      case 'bairro':
+        return addr?.hasBairro ? addr.bairroLabel : (item.bairro || '-');
+      case 'logradouro':
+        return addr?.hasLogradouro ? addr.logradouroLabel : (item.logradouro || '-');
+      case 'numero':
+        return addr?.numero || item.numero || '-';
+      case 'complemento':
+        return addr?.complemento || item.complemento || '-';
+      case 'cep':
+        return addr?.cep || item.cep || '-';
+      case 'status':
+        return item.status || 'Ativo';
+      case 'tipo_de_pessoa':
+        return item.tipo_de_pessoa || '-';
+      case 'status_pessoa':
+        return item.status_pessoa || item.status || '-';
+      case 'titular_nome':
+        return item.titular_nome || '-';
+      case 'parentesco':
+        return item.parentesco || '-';
+      case 'mesmo_domicilio':
+        return item.mesmo_domicilio || '-';
+      default:
+        return item[key] ? String(item[key]) : '-';
+    }
+  };
+
+  const buildExportRow = (item: any): Record<string, string> => {
+    const row: Record<string, string> = {};
+    activeColumns.forEach(({ key, label }) => {
+      if (key === 'idade' && filterReferenceDate) {
+        const dob = item.nascimento || item.data_nascimento || item.birth_date;
+        const ageOnEvent = calculateAge(dob);
+        const ageToday = calculateAge(dob, 'hoje');
+        row[`Idade no Evento (${formatDisplayDate(filterReferenceDate)})`] = ageOnEvent >= 0 ? `${ageOnEvent} anos` : '-';
+        row['Idade Atual (Hoje)'] = ageToday >= 0 ? `${ageToday} anos` : '-';
+      } else {
+        row[label] = getMemberColumnValue(item, key);
+      }
+    });
+    return row;
+  };
+
   const handleExportGroups = () => {
     const nonEmptyGroups = groups.filter(g => Object.keys(g.membersById).length > 0);
     if (nonEmptyGroups.length === 0) return;
@@ -1263,28 +1378,7 @@ export const Reports: React.FC = () => {
     nonEmptyGroups.forEach(g => {
       const rows = Object.values(g.membersById)
         .sort((a: any, b: any) => (a.nome || '').localeCompare(b.nome || '', 'pt-BR'))
-        .map((m: any) => {
-          const ageOnEvent = calculateAge(m.nascimento || m.data_nascimento || m.birth_date);
-          const ageToday = calculateAge(m.nascimento || m.data_nascimento || m.birth_date, 'hoje');
-          return {
-            'Nome': m.nome || '-',
-            ...(filterReferenceDate ? {
-              [`Idade no Evento (${formatDisplayDate(filterReferenceDate)})`]: ageOnEvent >= 0 ? `${ageOnEvent} anos` : '-',
-              'Idade Atual (Hoje)': ageToday >= 0 ? `${ageToday} anos` : '-',
-            } : {
-              'Idade': ageOnEvent >= 0 ? `${ageOnEvent} anos` : '-',
-            }),
-            'Data Nascimento': m.nascimento || m.data_nascimento || m.birth_date || '-',
-            'Sexo': m.sexo || '-',
-            'Estado Civil': m.estado_civil || '-',
-            'Discipulador': m.discipulador || '-',
-            'Telefone': m.celular_principal_sms || m.celular || '-',
-            'GC': m.grupos_caseiros || '-',
-            'UF': m.uf || m.estado || '-',
-            'Município': m.cidade || '-',
-            'Bairro': m.bairro || '-',
-          };
-        });
+        .map((m: any) => buildExportRow(m));
       const worksheet = XLSX.utils.json_to_sheet(rows);
       
       let sheetName = (g.name || 'Grupo')
@@ -1307,30 +1401,27 @@ export const Reports: React.FC = () => {
 
   const handleExportExcel = () => {
     if (filteredMembers.length === 0) return;
-    
-    const data = filteredMembers.map(item => {
-      const row: any = {};
-      selectedColumns.forEach(key => {
-        const label = columnOptions.find(o => o.key === key)?.label || key;
-        let val = item[key];
-        if (key === 'idade') {
-          const ageOnEvent = calculateAge(item.nascimento || item.data_nascimento || item.birth_date);
-          if (filterReferenceDate) {
-            const ageToday = calculateAge(item.nascimento || item.data_nascimento || item.birth_date, 'hoje');
-            val = `${ageOnEvent} anos (em ${formatDisplayDate(filterReferenceDate)})${ageToday !== ageOnEvent ? ` [Hoje: ${ageToday}]` : ''}`;
-          } else {
-            val = ageOnEvent >= 0 ? `${ageOnEvent} anos` : '-';
-          }
-        }
-        row[label] = val || '-';
-      });
-      return row;
-    });
-
+    const data = filteredMembers.map(item => buildExportRow(item));
     const worksheet = XLSX.utils.json_to_sheet(data);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Relatório");
     XLSX.writeFile(workbook, `relatorio_igrejapro_${new Date().getTime()}.xlsx`);
+  };
+
+  const handleExportCSV = () => {
+    if (filteredMembers.length === 0) return;
+    const data = filteredMembers.map(item => buildExportRow(item));
+    const worksheet = XLSX.utils.json_to_sheet(data);
+    const csvContent = XLSX.utils.sheet_to_csv(worksheet, { FS: ';' });
+    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `relatorio_igrejapro_${new Date().getTime()}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -1983,34 +2074,89 @@ export const Reports: React.FC = () => {
       </div>
 
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="bg-gray-50/50 px-6 py-3 border-b border-gray-100 flex items-center justify-between">
-           <h3 className="text-sm font-bold text-gray-700 flex items-center gap-2">
-             <Filter className="h-4 w-4 text-primary-500" /> Configurar Exportação
-           </h3>
-           <div className="flex gap-4">
-              <button onClick={() => setSelectedColumns(columnOptions.map(o => o.key))} className="text-[10px] font-bold text-primary-600 uppercase hover:underline">Selecionar Tudo</button>
-              <button onClick={() => setSelectedColumns(['nome'])} className="text-[10px] font-bold text-gray-400 uppercase hover:underline">Limpar</button>
+        <div className="bg-gray-50/50 px-6 py-3.5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+           <div className="flex items-center gap-2.5 flex-wrap">
+             <h3 className="text-sm font-bold text-gray-700 flex items-center gap-2">
+               <Filter className="h-4 w-4 text-primary-500" /> Configurar Colunas & Exportação
+             </h3>
+             <span className="text-[10px] font-black text-primary-700 bg-primary-50 border border-primary-100 px-2 py-0.5 rounded-full">
+               {activeColumns.length} {activeColumns.length === 1 ? 'coluna ativa' : 'colunas ativas'}
+             </span>
+           </div>
+           <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSelectedColumns(columnOptions.map(o => o.key))}
+                className="text-[10px] font-bold text-primary-600 uppercase hover:underline"
+              >
+                Selecionar Tudo
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedColumns(DEFAULT_SELECTED_COLUMNS)}
+                className="text-[10px] font-bold text-slate-600 uppercase hover:underline"
+              >
+                Padrão
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedColumns(['nome'])}
+                className="text-[10px] font-bold text-gray-400 uppercase hover:underline"
+              >
+                Limpar
+              </button>
+              <span className="hidden sm:inline text-gray-200">|</span>
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                disabled={isLoading || filteredMembers.length === 0}
+                className="flex items-center gap-1.5 bg-primary-600 hover:bg-primary-700 disabled:opacity-40 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow-xs transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" /> Baixar Excel ({filteredMembers.length})
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                disabled={isLoading || filteredMembers.length === 0}
+                className="flex items-center gap-1.5 bg-white border border-gray-200 hover:bg-gray-50 disabled:opacity-40 text-gray-700 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors"
+              >
+                <Download className="h-3.5 w-3.5 text-emerald-600" /> Baixar CSV
+              </button>
            </div>
         </div>
         <div className="p-6">
-           <p className="text-xs text-gray-500 mb-4 italic">Selecione abaixo as colunas que deseja incluir no arquivo final (XLSX/CSV). Deixe marcado apenas o que for essencial para a secretaria.</p>
+           <p className="text-xs text-gray-500 mb-4 italic">
+             Marque ou desmarque as colunas para atualizar a tabela de pré-visualização abaixo e definir o que sai nos arquivos Excel (.xlsx), CSV e na exportação de grupos.
+           </p>
            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-              {columnOptions.map(opt => (
-                <label key={opt.key} className="flex items-center gap-2 cursor-pointer group">
-                   <input 
-                     type="checkbox" 
-                     checked={selectedColumns.includes(opt.key)}
-                     onChange={(e) => {
-                       if (e.target.checked) setSelectedColumns([...selectedColumns, opt.key]);
-                       else setSelectedColumns(selectedColumns.filter(c => c !== opt.key));
-                     }}
-                     className="rounded border-gray-300 text-primary-600 focus:ring-primary-500 h-4 w-4"
-                   />
-                   <span className={clsx("text-xs font-medium transition-colors", selectedColumns.includes(opt.key) ? "text-gray-900" : "text-gray-400 group-hover:text-gray-600")}>
-                     {opt.label}
-                   </span>
-                </label>
-              ))}
+              {columnOptions.map(opt => {
+                const isChecked = selectedColumns.includes(opt.key);
+                const isLastSelected = isChecked && selectedColumns.length === 1;
+                return (
+                  <label
+                    key={opt.key}
+                    title={isLastSelected ? 'Pelo menos uma coluna deve permanecer ativa' : undefined}
+                    className={clsx(
+                      "flex items-center gap-2 group",
+                      isLastSelected ? "cursor-not-allowed opacity-75" : "cursor-pointer"
+                    )}
+                  >
+                     <input
+                       type="checkbox"
+                       checked={isChecked}
+                       disabled={isLastSelected}
+                       onChange={(e) => {
+                         if (e.target.checked) setSelectedColumns([...selectedColumns, opt.key]);
+                         else if (selectedColumns.length > 1) setSelectedColumns(selectedColumns.filter(c => c !== opt.key));
+                       }}
+                       className="rounded border-gray-300 text-primary-600 focus:ring-primary-500 h-4 w-4"
+                     />
+                     <span className={clsx("text-xs font-medium transition-colors", isChecked ? "text-gray-900 font-semibold" : "text-gray-400 group-hover:text-gray-600")}>
+                       {opt.label}
+                     </span>
+                  </label>
+                );
+              })}
            </div>
         </div>
       </div>
@@ -2029,16 +2175,16 @@ export const Reports: React.FC = () => {
         ) : (
            <>
             <div className="bg-gray-50/50 px-6 py-3 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-gray-500 font-medium">
-              <span className="flex items-center gap-1.5 text-gray-700">
+              <span className="flex items-center gap-1.5 text-gray-700 flex-wrap">
                 🔍 Encontrados: <strong className="text-gray-900 font-bold">{filteredMembers.length}</strong> {filteredMembers.length === 1 ? 'membro' : 'membros'}
                 {filteredMembers.length > 100 && (
                   <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-100 px-1.5 py-0.5 rounded font-black uppercase shrink-0">
-                    Exibindo os primeiros 100
+                    Prévia na tela: primeiros 100 (a exportação baixa todos os {filteredMembers.length})
                   </span>
                 )}
               </span>
               <span>
-                Use os filtros avançados ou a busca para refinar o resultado.
+                Exibindo <strong>{activeColumns.length}</strong> {activeColumns.length === 1 ? 'coluna selecionada' : 'colunas selecionadas'}.
               </span>
             </div>
 
@@ -2046,110 +2192,144 @@ export const Reports: React.FC = () => {
                <table className="min-w-full divide-y divide-gray-200">
                   <thead className="bg-gray-50/80 sticky top-0 backdrop-blur-sm z-10">
                     <tr>
-                      <th className="py-4 pl-6 pr-2 text-left text-xs font-bold text-gray-400 uppercase w-12">#</th>
-                      <th className="py-4 pl-2 pr-3 text-left text-xs font-bold text-gray-600 uppercase cursor-pointer hover:bg-gray-100 transition-colors group" onClick={() => toggleSort('nome')}><div className="flex items-center gap-1">Nome {sortField === 'nome' ? (sortDirection === 'asc' ? <ChevronUp className="h-3 w-3 text-primary-500" /> : <ChevronDown className="h-3 w-3 text-primary-500" />) : <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100" />}</div></th>
-                      <th className="px-3 py-4 text-left text-xs font-bold text-gray-600 uppercase cursor-pointer hover:bg-gray-100 transition-colors group" onClick={() => toggleSort('idade')}><div className="flex items-center gap-1">Perfil / Idade {filterReferenceDate ? `(em ${formatDisplayDate(filterReferenceDate)})` : ''} {sortField === 'idade' ? (sortDirection === 'asc' ? <ChevronUp className="h-3 w-3 text-primary-500" /> : <ChevronDown className="h-3 w-3 text-primary-500" />) : <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100" />}</div></th>
-                      <th className="px-3 py-4 text-left text-xs font-bold text-gray-600 uppercase cursor-pointer hover:bg-gray-100 transition-colors group" onClick={() => toggleSort('grupos_caseiros')}><div className="flex items-center gap-1">GC / Setor {sortField === 'grupos_caseiros' ? (sortDirection === 'asc' ? <ChevronUp className="h-3 w-3 text-primary-500" /> : <ChevronDown className="h-3 w-3 text-primary-500" />) : <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100" />}</div></th>
-                      <th className="px-3 py-4 text-left text-xs font-bold text-gray-600 uppercase cursor-pointer hover:bg-gray-100 transition-colors group" onClick={() => toggleSort('bairro')}><div className="flex items-center gap-1">Endereço {sortField === 'bairro' ? (sortDirection === 'asc' ? <ChevronUp className="h-3 w-3 text-primary-500" /> : <ChevronDown className="h-3 w-3 text-primary-500" />) : <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100" />}</div></th>
-                      <th className="px-3 py-4 text-left text-xs font-bold text-gray-600 uppercase cursor-pointer hover:bg-gray-100 transition-colors group" onClick={() => toggleSort('discipulador')}><div className="flex items-center gap-1">Discipulador {sortField === 'discipulador' ? (sortDirection === 'asc' ? <ChevronUp className="h-3 w-3 text-primary-500" /> : <ChevronDown className="h-3 w-3 text-primary-500" />) : <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100" />}</div></th>
+                      <th className="py-3.5 pl-6 pr-2 text-left text-xs font-bold text-gray-400 uppercase w-12">#</th>
+                      {activeColumns.map(col => (
+                        <th
+                          key={col.key}
+                          onClick={() => toggleSort(col.key)}
+                          className="px-3 py-3.5 text-left text-xs font-bold text-gray-600 uppercase whitespace-nowrap cursor-pointer hover:bg-gray-100 transition-colors group"
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>
+                              {col.key === 'idade' && filterReferenceDate
+                                ? `Idade (em ${formatDisplayDate(filterReferenceDate)})`
+                                : col.label}
+                            </span>
+                            {sortField === col.key ? (
+                              sortDirection === 'asc' ? (
+                                <ChevronUp className="h-3 w-3 text-primary-500 shrink-0" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3 text-primary-500 shrink-0" />
+                              )
+                            ) : (
+                              <ArrowUpDown className="h-3 w-3 text-gray-300 opacity-0 group-hover:opacity-100 shrink-0" />
+                            )}
+                          </div>
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 bg-white">
                     {filteredMembers.slice(0, 100).map((m, idx) => {
-                      const age = calculateAge(m.nascimento || m.data_nascimento || m.birth_date);
-                      const ageToday = filterReferenceDate ? calculateAge(m.nascimento || m.data_nascimento || m.birth_date, 'hoje') : age;
+                      const dob = m.nascimento || m.data_nascimento || m.birth_date;
+                      const age = calculateAge(dob);
+                      const ageToday = filterReferenceDate ? calculateAge(dob, 'hoje') : age;
                       const turnsAge = filterReferenceDate && ageToday >= 0 && age > ageToday;
-                      const addr = m._addr;
-                      const addressLine = [
-                        addr?.hasLogradouro ? addr.logradouroLabel : '',
-                        addr?.numero ? `nº ${addr.numero}` : '',
-                        addr?.complemento || '',
-                      ].filter(Boolean).join(' · ');
-                      const cityUfLine = [
-                        addr?.hasCity ? addr.cityLabel : '',
-                        addr?.hasUf ? (addr.ufCode || addr.ufLabel) : '',
-                      ].filter(Boolean).join(' - ');
-                      const fullAddressTooltip = [
-                        addressLine,
-                        addr?.hasBairro ? addr.bairroLabel : '',
-                        cityUfLine,
-                        addr?.cep ? `CEP ${addr.cep}` : '',
-                      ].filter(Boolean).join(' | ');
                       
                       return (
                         <tr key={m.id || idx} className="hover:bg-gray-50/50">
-                           <td className="whitespace-nowrap py-4 pl-6 pr-2 text-xs font-bold text-gray-400 w-12 text-left">
-                              {idx + 1}
-                           </td>
-                           <td className="whitespace-nowrap py-4 pl-2 pr-3">
-                              <div className="flex items-center gap-3">
-                                 <div className="h-8 w-8 rounded-full bg-primary-100 flex items-center justify-center text-primary-700 font-bold text-xs shrink-0">
-                                    {(m.nome || m.name || '?')[0].toUpperCase()}
-                                 </div>
-                                 <div className="flex flex-col min-w-0">
-                                    <span className="text-sm font-medium text-gray-900 truncate max-w-[200px]">{m.nome}</span>
-                                    <span className="text-xs text-gray-500">{m.status || 'Ativo'}</span>
-                                 </div>
-                              </div>
-                           </td>
-                          <td className="whitespace-nowrap px-3 py-4">
-                             <div className="flex flex-col min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span className={clsx("inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium", 
-                                     m.tipo_cadastro === 'Visitante' ? 'bg-orange-50 text-orange-700' : 'bg-blue-50 text-blue-700'
-                                  )}>{m.tipo_cadastro || 'Membro'}</span>
-                                  {m.isDiscipulador && (
-                                    <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-250">
-                                      Discipulador
+                          <td className="whitespace-nowrap py-3.5 pl-6 pr-2 text-xs font-bold text-gray-400 w-12 text-left">
+                            {idx + 1}
+                          </td>
+                          {activeColumns.map(col => {
+                            const val = getMemberColumnValue(m, col.key);
+                            if (col.key === 'nome') {
+                              return (
+                                <td key={col.key} className="whitespace-nowrap px-3 py-3.5">
+                                  <div className="flex items-center gap-2.5">
+                                    <div className="h-7 w-7 rounded-full bg-primary-100 flex items-center justify-center text-primary-700 font-bold text-xs shrink-0">
+                                      {(m.nome || m.name || '?')[0].toUpperCase()}
+                                    </div>
+                                    <span className="text-sm font-medium text-gray-900 truncate max-w-[220px]" title={val}>
+                                      {val}
                                     </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1.5 mt-1">
-                                  <span className="text-xs text-gray-700 font-medium">
-                                    {age >= 0 ? `${age} anos` : '-'}
-                                  </span>
-                                  <span className="text-xs text-gray-400">· {m.sexo || ''}</span>
-                                </div>
-                                {turnsAge && (
-                                  <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 mt-1 inline-flex items-center gap-1 w-fit">
-                                    Hoje: {ageToday} anos (completa {age} até o evento)
-                                  </span>
-                                )}
-                             </div>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-4">
-                             <div className="flex flex-col min-w-0 max-w-[180px]">
-                                <span className="text-sm text-gray-900 truncate font-medium">{m.grupos_caseiros || 'Sem Grupo'}</span>
-                                {m.cargo_gc !== 'Membro Comum' && (
+                                  </div>
+                                </td>
+                              );
+                            }
+                            if (col.key === 'tipo_cadastro') {
+                              return (
+                                <td key={col.key} className="whitespace-nowrap px-3 py-3.5">
                                   <span className={clsx(
-                                    "inline-flex items-center rounded-full px-2 py-0.5 text-[9px] font-bold mt-0.5 w-fit",
-                                    m.cargo_gc === 'Líder' ? "bg-amber-50 text-amber-700 border border-amber-200" : "bg-blue-50 text-blue-750 border border-blue-200"
+                                    "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                                    val === 'Visitante' ? 'bg-orange-50 text-orange-700' : 'bg-blue-50 text-blue-700'
                                   )}>
-                                    {m.cargo_gc}
+                                    {val}
                                   </span>
-                                )}
-                                <div className="flex flex-col gap-0.5 mt-1 shrink-0">
-                                  <span className="text-[10px] text-indigo-600 font-semibold truncate">Res.: {m.setor}</span>
-                                  <span className="text-[10px] text-teal-600 font-semibold truncate">GC: {m.setor_eclesiastico_display}</span>
-                                </div>
-                             </div>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-4" title={fullAddressTooltip || undefined}>
-                             <div className="flex flex-col min-w-0 max-w-[220px]">
-                                <span className="text-xs font-semibold text-gray-800 truncate">
-                                  {addr?.hasBairro ? addr.bairroLabel : 'Bairro não informado'}
-                                </span>
-                                {cityUfLine && (
-                                  <span className="text-[11px] text-gray-500 truncate">{cityUfLine}</span>
-                                )}
-                                {addressLine && (
-                                  <span className="text-[10px] text-gray-400 truncate mt-0.5">{addressLine}</span>
-                                )}
-                             </div>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-4">
-                             <span className="text-sm font-medium text-emerald-600 truncate max-w-[150px] inline-block">{m.discipulador}</span>
-                           </td>
+                                </td>
+                              );
+                            }
+                            if (col.key === 'cargo_gc') {
+                              return (
+                                <td key={col.key} className="whitespace-nowrap px-3 py-3.5">
+                                  <span className={clsx(
+                                    "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold",
+                                    val === 'Líder'
+                                      ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                      : val === 'Auxiliar de Liderança'
+                                        ? "bg-blue-50 text-blue-700 border border-blue-200"
+                                        : "bg-gray-50 text-gray-600"
+                                  )}>
+                                    {val}
+                                  </span>
+                                </td>
+                              );
+                            }
+                            if (col.key === 'is_discipulador_display') {
+                              return (
+                                <td key={col.key} className="whitespace-nowrap px-3 py-3.5">
+                                  <span className={clsx(
+                                    "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold",
+                                    val === 'Sim' ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "text-gray-400"
+                                  )}>
+                                    {val}
+                                  </span>
+                                </td>
+                              );
+                            }
+                            if (col.key === 'idade') {
+                              return (
+                                <td key={col.key} className="whitespace-nowrap px-3 py-3.5">
+                                  <div className="flex flex-col">
+                                    <span className="text-xs font-semibold text-gray-800">
+                                      {age >= 0 ? `${age} anos` : '-'}
+                                    </span>
+                                    {turnsAge && (
+                                      <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 mt-0.5 w-fit">
+                                        Hoje: {ageToday} → {age} no evento
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                              );
+                            }
+                            if (col.key === 'setor') {
+                              return (
+                                <td key={col.key} className="whitespace-nowrap px-3 py-3.5 text-xs font-semibold text-indigo-600">
+                                  {val}
+                                </td>
+                              );
+                            }
+                            if (col.key === 'setor_eclesiastico_display') {
+                              return (
+                                <td key={col.key} className="whitespace-nowrap px-3 py-3.5 text-xs font-semibold text-teal-600">
+                                  {val}
+                                </td>
+                              );
+                            }
+                            if (col.key === 'discipulador') {
+                              return (
+                                <td key={col.key} className="whitespace-nowrap px-3 py-3.5 text-xs font-semibold text-emerald-600 max-w-[180px] truncate" title={val}>
+                                  {val}
+                                </td>
+                              );
+                            }
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-3.5 text-xs text-gray-700 max-w-[220px] truncate" title={val !== '-' ? val : undefined}>
+                                {val}
+                              </td>
+                            );
+                          })}
                         </tr>
                       );
                     })}
